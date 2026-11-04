@@ -1,0 +1,319 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f3; --panel: #fff; --text: #1d1b19; --muted: #77716b;
+    --line: #e4e0db; --accent: #d9692b; --danger: #c43c2f; --input: #fbfaf9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1a19; --panel: #262422; --text: #eeeae6; --muted: #9a938c;
+      --line: #3a3633; --accent: #f08a4b; --danger: #ef6b5d; --input: #1f1d1c;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; user-select: none; -webkit-user-select: none;
+  }
+  main { flex: 1; overflow-y: auto; padding: 18px 18px 8px; }
+  h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+  .now { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  #chart { display: block; width: 100%; height: 150px; }
+  #chart .axis { fill: var(--muted); font-size: 10px; }
+  #chart .grid { stroke: var(--line); stroke-width: 1; }
+  #chart .curve { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linejoin: round; }
+  #chart .nowline { stroke: var(--accent); stroke-width: 1.5; }
+  #chart .stale { opacity: .3; }
+  h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+       color: var(--muted); margin: 18px 0 6px; }
+  .stage {
+    display: grid; grid-template-columns: 22px 92px 1fr 74px 82px 26px; gap: 10px;
+    align-items: center; padding: 10px 12px; border-top: 1px solid var(--line);
+  }
+  .stage:first-child { border-top: none; }
+  .labels { padding: 8px 12px 0; color: var(--muted); font-size: 11px; border: none; }
+  .swatch { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); }
+  input, select {
+    font: inherit; color: var(--text); background: var(--input);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; width: 100%; min-width: 0;
+    user-select: text; -webkit-user-select: text;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type=number] { font-variant-numeric: tabular-nums; }
+  input[type=range] { padding: 0; border: none; background: none; accent-color: var(--accent); }
+  input.bad { border-color: var(--danger); }
+  button {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 12px; cursor: default;
+  }
+  button:disabled { opacity: .45; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.remove { border: none; background: none; padding: 0; font-size: 16px; color: var(--muted); }
+  button.remove:hover { color: var(--danger); }
+  .add { margin-top: 8px; }
+  .empty { padding: 16px 12px; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: 1fr 110px; gap: 10px 16px; padding: 12px; align-items: center; }
+  .settings small { display: block; color: var(--muted); }
+  footer {
+    display: flex; align-items: center; gap: 8px; padding: 10px 18px;
+    border-top: 1px solid var(--line); background: var(--panel);
+  }
+  #status { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status.error { color: var(--danger); white-space: normal; }
+</style>
+</head>
+<body>
+<main>
+  <div class="head">
+    <h1>Schedule</h1>
+    <span class="now" id="now"></span>
+  </div>
+  <div class="panel"><svg id="chart" viewBox="0 0 520 150" preserveAspectRatio="none"></svg></div>
+
+  <h2>Stages</h2>
+  <div class="panel" id="stages"></div>
+  <button class="add" id="add">+ Add stage</button>
+
+  <h2>Settings</h2>
+  <div class="panel settings">
+    <label for="interval">Update interval (seconds)<small>How often the tint is re-applied.</small></label>
+    <input type="number" id="interval" min="1" step="1">
+    <label for="daytemp">Default temperature (K)<small>Used only when there are no stages.</small></label>
+    <input type="number" id="daytemp" step="100">
+  </div>
+</main>
+<footer>
+  <span id="status"></span>
+  <button id="revert" disabled>Revert</button>
+  <button id="save" class="primary" disabled>Save</button>
+</footer>
+
+<datalist id="fades">
+  <option value="0"><option value="5m"><option value="15m"><option value="30m">
+  <option value="45m"><option value="1h"><option value="2h">
+</datalist>
+
+<script>
+const $ = id => document.getElementById(id);
+const send = msg => window.ipc.postMessage(JSON.stringify(msg));
+
+let draft = null;      // what's in the form
+let savedJson = '';    // the file's contents, to compare against
+let tints = [], range = [1000, 10000];
+let lastGood = null;   // last valid check, kept on screen while the draft is invalid
+let path = '';
+
+const clone = v => JSON.parse(JSON.stringify(v));
+const dirty = () => draft && JSON.stringify(draft) !== savedJson;
+const tint = k => tints[Math.round((Math.min(Math.max(k, range[0]), range[1]) - range[0]) / 100)] || '#fff';
+
+function setStatus(text, error = false) {
+  $('status').textContent = text;
+  $('status').className = error ? 'error' : '';
+}
+
+function refreshButtons() {
+  $('save').disabled = !dirty();
+  $('revert').disabled = !dirty();
+}
+
+// ---- Rust -> page ----
+window.sunset = {
+  receive(msg) {
+    switch (msg.kind) {
+      case 'load':
+        tints = msg.tints; range = msg.range; path = msg.path;
+        adopt(msg.draft, msg.check);
+        break;
+      case 'external':
+        if (dirty()) setStatus('The config file changed on disk. Save to overwrite it, or Revert to load it.', true);
+        else adopt(msg.draft, msg.check);
+        break;
+      case 'check':
+        showCheck(msg.check);
+        break;
+      case 'saved':
+        savedJson = JSON.stringify(draft);
+        refreshButtons();
+        setStatus('Saved. The new schedule is active.');
+        break;
+      case 'error':
+        setStatus(msg.error, true);
+        break;
+    }
+  }
+};
+
+function adopt(d, check) {
+  d.point.forEach(p => { if (p.fade == null) p.fade = '0'; });
+  draft = d;
+  savedJson = JSON.stringify(draft);
+  renderAll();
+  showCheck(check);
+}
+
+// ---- page -> Rust ----
+let checkQueued = false;
+function changed() {
+  refreshButtons();
+  if (checkQueued) return;
+  checkQueued = true;
+  requestAnimationFrame(() => { checkQueued = false; send({ kind: 'check', draft: forRust() }); });
+}
+
+function forRust() {
+  const d = clone(draft);
+  d.point.forEach(p => { if (!p.fade || p.fade.trim() === '' ) p.fade = '0'; });
+  return d;
+}
+
+// ---- rendering ----
+function renderAll() {
+  $('interval').value = draft.update_interval_secs;
+  $('daytemp').value = draft.day_temp;
+  renderStages();
+}
+
+function renderStages() {
+  const box = $('stages');
+  box.innerHTML = '';
+  if (draft.point.length === 0) {
+    box.innerHTML = '<div class="empty">No stages. The screen stays at the default temperature.</div>';
+    return;
+  }
+  const labels = document.createElement('div');
+  labels.className = 'stage labels';
+  labels.innerHTML = '<span></span><span>Starts at</span><span>Temperature</span><span></span><span>Fade in</span><span></span>';
+  box.appendChild(labels);
+
+  draft.point.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'stage';
+    row.innerHTML = `
+      <div class="swatch"></div>
+      <input type="time" class="time">
+      <input type="range" class="slider" min="${range[0]}" max="${range[1]}" step="50">
+      <input type="number" class="kelvin" min="${range[0]}" max="${range[1]}" step="100">
+      <input type="text" class="fade" list="fades" placeholder="0" spellcheck="false">
+      <button class="remove" title="Remove stage">×</button>`;
+    const q = s => row.querySelector(s);
+    const swatch = () => { q('.swatch').style.background = tint(p.temp); };
+    q('.time').value = p.time.slice(0, 5);
+    q('.slider').value = p.temp;
+    q('.kelvin').value = p.temp;
+    q('.fade').value = p.fade;
+    swatch();
+
+    q('.time').addEventListener('input', e => { if (e.target.value) { p.time = e.target.value; changed(); } });
+    // Re-sort once the time is committed, not while it's being typed.
+    q('.time').addEventListener('change', () => { sortStages(); });
+    q('.slider').addEventListener('input', e => {
+      p.temp = +e.target.value; q('.kelvin').value = p.temp; swatch(); changed();
+    });
+    q('.kelvin').addEventListener('input', e => {
+      const v = parseInt(e.target.value, 10);
+      if (!Number.isFinite(v)) return;
+      p.temp = v; q('.slider').value = v; swatch(); changed();
+    });
+    q('.fade').addEventListener('input', e => { p.fade = e.target.value; changed(); });
+    q('.remove').addEventListener('click', () => { draft.point.splice(i, 1); renderStages(); changed(); });
+    box.appendChild(row);
+  });
+}
+
+function sortStages() {
+  const sorted = [...draft.point].sort((a, b) => a.time.localeCompare(b.time));
+  if (sorted.some((p, i) => p !== draft.point[i])) {
+    draft.point = sorted;
+    renderStages();
+  }
+}
+
+const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const hhmm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+function showCheck(check) {
+  const now = hhmm(check.now);
+  if (check.error) {
+    setStatus(check.error, true);
+  } else {
+    lastGood = check;
+    setStatus(dirty() ? 'Unsaved changes.' : path);
+  }
+  const shown = check.error ? lastGood : check;
+  $('now').textContent = shown ? `${now} · ${shown.nowTemp}K now` : now;
+  drawChart(shown, !!check.error, check.now);
+}
+
+function drawChart(check, stale, nowMins) {
+  const W = 520, H = 150, L = 38, R = 10, T = 12, B = 22;
+  const x = m => L + (W - L - R) * m / 1440;
+  const lo = 1000, hi = 7000;
+  const y = k => T + (H - T - B) * (1 - (Math.min(k, hi) - lo) / (hi - lo));
+  let s = '';
+  for (const k of [2000, 4000, 6000]) {
+    s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(k)}" y2="${y(k)}"/>`;
+    s += `<text class="axis" x="${L - 6}" y="${y(k) + 3}" text-anchor="end">${k / 1000}k</text>`;
+  }
+  for (const h of [0, 6, 12, 18, 24]) {
+    s += `<text class="axis" x="${x(h * 60)}" y="${H - 6}" text-anchor="middle">${String(h % 24).padStart(2, '0')}:00</text>`;
+  }
+  if (check) {
+    const pts = check.curve.map((k, i) => [x(i * check.step), y(k)]);
+    // Fill: one thin rect per sample, coloured with the tint that would be on screen.
+    let fill = '';
+    check.curve.forEach((k, i) => {
+      if (i === check.curve.length - 1) return;
+      const x0 = x(i * check.step), x1 = x((i + 1) * check.step);
+      fill += `<rect x="${x0}" y="${y(k)}" width="${x1 - x0 + 0.5}" height="${H - B - y(k)}" fill="${tint(k)}"/>`;
+    });
+    const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+    s += `<g class="${stale ? 'stale' : ''}">${fill}<path class="curve" d="${line}"/></g>`;
+  }
+  s += `<line class="nowline" x1="${x(nowMins)}" x2="${x(nowMins)}" y1="${T}" y2="${H - B}"/>`;
+  $('chart').innerHTML = s;
+}
+
+// ---- controls ----
+$('add').addEventListener('click', () => {
+  const taken = new Set(draft.point.map(p => p.time));
+  const last = draft.point.length ? mins(draft.point[draft.point.length - 1].time) : 11 * 60;
+  let m = (last + 60) % 1440;
+  while (taken.has(hhmm(m))) m = (m + 30) % 1440;
+  draft.point.push({ time: hhmm(m), temp: 4500, fade: '30m' });
+  sortStages();
+  renderStages();
+  changed();
+});
+$('interval').addEventListener('input', e => {
+  const v = parseInt(e.target.value, 10);
+  if (Number.isFinite(v)) { draft.update_interval_secs = v; changed(); }
+});
+$('daytemp').addEventListener('input', e => {
+  const v = parseInt(e.target.value, 10);
+  if (Number.isFinite(v)) { draft.day_temp = v; changed(); }
+});
+$('save').addEventListener('click', save);
+$('revert').addEventListener('click', () => send({ kind: 'load' }));
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save(); }
+});
+
+function save() {
+  if (!dirty()) return;
+  setStatus('Saving…');
+  send({ kind: 'save', draft: forRust() });
+}
+
+send({ kind: 'load' });
+</script>
+</body>
+</html>
