@@ -36,3 +36,7 @@ Each point takes effect at its `time`. Over `fade`, the temperature moves from t
 
 - **macOS:** turn off Night Shift, otherwise the two tints stack. macOS resets the colour tables when the app exits, and sometimes after sleep or display changes. Sunset re-applies them on every tick.
 - **Windows:** there is a `SetDeviceGammaRamp` backend in `src/gamma/win.rs`. It is untested and only handles the primary display.
+
+## License
+
+Copyright © 2026 Daniel Grayling. All rights reserved. This is proprietary software: see [LICENSE](LICENSE). It is provided as is, without warranty, and the author accepts no liability for its use.
