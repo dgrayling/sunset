@@ -1,0 +1,25 @@
+# Sunset schedule.
+#
+# Each [[point]] sets the colour temperature (Kelvin) from a time of day.
+# The change fades in starting at `time` and lasting `fade`
+# ("0", "45s", "30m", "1h30m"). A fade must end before the next point.
+# 6500 is a normal screen; lower is warmer (1000-10000 allowed).
+#
+# Changes to this file are picked up automatically.
+
+# How often to re-check the schedule and re-apply the colours.
+update_interval_secs = 5
+
+# Used only when there are no points.
+day_temp = 6500
+
+[[point]]
+time = "07:00"
+temp = 4000
+fade = "30m"
+
+[[point]]
+time = "19:00"
+temp = 2000
+fade = "30m"
+
