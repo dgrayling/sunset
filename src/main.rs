@@ -12,6 +12,7 @@ use config::Config;
 use editor::Editor;
 use gamma::GammaControl;
 use notify::{RecursiveMode, Watcher};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tao::event::{Event, StartCause, WindowEvent};
@@ -58,8 +59,7 @@ fn main() -> Result<()> {
     };
 
     if cli.print_config_path {
-        println!("{}", config_path.display());
-        return Ok(());
+        return print_stdout(&format!("{}\n", config_path.display()));
     }
     config::ensure_exists(&config_path)?;
     if cli.edit {
@@ -78,7 +78,7 @@ fn main() -> Result<()> {
         // macOS reverts the tint when the process exits, so stay alive.
         let mut gamma = gamma::backend();
         gamma.apply(kelvin)?;
-        println!("Applied {kelvin}K. Press Ctrl-C to restore.");
+        print_stdout(&format!("Applied {kelvin}K. Press Ctrl-C to restore.\n"))?;
         loop {
             std::thread::park();
         }
@@ -86,14 +86,25 @@ fn main() -> Result<()> {
 
     if cli.preview {
         let config = config::load(&config_path)?;
+        let mut out = String::new();
         for minute in (0..24 * 60).step_by(15) {
             let t = NaiveTime::from_hms_opt(minute / 60, minute % 60, 0).unwrap();
-            println!("{}  {}K", t.format("%H:%M"), config.schedule.temp_at(t));
+            out += &format!("{}  {}K\n", t.format("%H:%M"), config.schedule.temp_at(t));
         }
-        return Ok(());
+        return print_stdout(&out);
     }
 
     run_tray(config_path)
+}
+
+/// Write to stdout, treating a closed pipe (e.g. `sunset --preview | head`) as success.
+/// `println!` would panic instead.
+fn print_stdout(text: &str) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(e).context("could not write to stdout"),
+        _ => Ok(()),
+    }
 }
 
 struct App {
